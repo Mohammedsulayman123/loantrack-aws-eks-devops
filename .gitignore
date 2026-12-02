@@ -46,6 +46,22 @@ pgdata/
 *.db
 local_db_data/
 
+# Terraform state & local secrets (CRITICAL: Never commit state or tfvars)
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+tfplan
+
 # Logs & temporary files
 *.log
 *.tmp
