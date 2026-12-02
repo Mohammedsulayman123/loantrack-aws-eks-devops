@@ -1,0 +1,11 @@
+# LoanTrack – AWS & Kubernetes Troubleshooting Guide
+
+| Symptom | Likely Cause | Diagnostic Commands | Resolution |
+| :--- | :--- | :--- | :--- |
+| **ALB Ingress has no `ADDRESS`** | AWS Load Balancer Controller not installed, missing IRSA role, or subnets missing `kubernetes.io/role/elb=1` tag | `kubectl logs -n kube-system -l app.kubernetes.io/name=aws-load-balancer-controller` | Verify controller pods are Running, IRSA role ARN matches, and public subnets have ELB tags. |
+| **ALB returns `502 Bad Gateway` / Unhealthy Targets** | Frontend pod failing `/healthz` or Security Group blocking ALB -> Pod traffic | `kubectl describe targetgroupbinding -n loantrack`<br>`kubectl get pods -n loantrack` | Ensure `frontend` container listens on `8080` and `/healthz` returns `200 OK`. |
+| **`ExternalSecret` stuck in `SecretSyncedError`** | Missing IRSA annotation on `external-secrets-sa` or wrong secret name/region | `kubectl describe externalsecret loantrack-rds-secret -n loantrack` | Verify `eks.amazonaws.com/role-arn` in `k8s-eks/external-secret.yaml` and IAM policy allows `secretsmanager:GetSecretValue`. |
+| **Backend `readyz` returns `503` (DB unreachable)** | RDS Security Group missing EKS node SG, or `DB_SSL=require` mismatch | `kubectl logs -l app.kubernetes.io/name=backend -n loantrack` | Confirm RDS SG allows TCP `5432` from EKS node SG and `loantrack-secret` contains valid `DB_HOST`. |
+| **HPA shows `<unknown>` for CPU/Memory** | `metrics-server` not installed or container missing `resources.requests` | `kubectl get apiservice v1beta1.metrics.k8s.io`<br>`kubectl top pods -n loantrack` | Install `metrics-server` and ensure `backend` Deployment defines CPU/memory `requests`. |
+| **`ImagePullBackOff` on EKS pods** | Image tag not pushed to ECR or `kustomization.yaml` still has `<AWS_ACCOUNT_ID>` placeholder | `kubectl describe pod <pod> -n loantrack` | Run CI/CD pipeline or update `k8s-eks/kustomization.yaml` with valid ECR URL and tag. |
+| **GitHub Actions `AssumeRoleWithWebIdentity` fails** | OIDC trust policy `sub` mismatch (branch/org/repo) or missing `id-token: write` | Check GitHub Actions job logs and IAM Role trust policy | Ensure `github_org`, `github_repo`, `github_branch` in `terraform.tfvars` match the repo and branch. |

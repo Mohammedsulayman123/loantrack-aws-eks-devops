@@ -259,3 +259,24 @@ configmap/postgres-init-script   1      7m1s
 NAME                      TYPE     DATA   AGE
 secret/loantrack-secret   Opaque   3      7m2s
 ```
+
+
+---
+
+## Part F: AWS EKS Cloud-Native Deployment Verification (Template)
+
+> **Note:** AWS infrastructure has not been provisioned yet. Capture actual command outputs and screenshots below after running `terraform apply` and deploying via CI/CD.
+
+1. **Terraform Apply & Outputs (`[PENDING DEPLOYMENT]`):**
+   - Command: `terraform apply tfplan && terraform output`
+2. **EKS Cluster & Add-ons (`[PENDING DEPLOYMENT]`):**
+   - Command: `kubectl get nodes -o wide && kubectl get pods -n kube-system && kubectl get pods -n external-secrets`
+3. **GitHub Actions CI/CD & ECR Push (`[PENDING DEPLOYMENT]`):**
+   - Screenshot/link of passing `test`, `build-and-scan`, and `deploy-eks` jobs.
+4. **Application Workloads, Ingress & ExternalSecret (`[PENDING DEPLOYMENT]`):**
+   - Command: `kubectl get pods,svc,ingress,hpa,externalsecret -n loantrack`
+   - Command: `curl -i http://<ALB_DNS>/api/healthz && curl -i http://<ALB_DNS>/api/readyz`
+5. **HPA Load Test Scaling (`[PENDING DEPLOYMENT]`):**
+   - Command: `kubectl get hpa,pods -n loantrack -w` (showing scale-up `2 -> 6` under load and scale-down back to `2`).
+6. **CloudWatch Logs & Alarms (`[PENDING DEPLOYMENT]`):**
+   - Screenshot of `/aws/eks/loantrack-dev-eks/application` log stream in AWS CloudWatch.

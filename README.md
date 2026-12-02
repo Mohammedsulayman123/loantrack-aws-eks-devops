@@ -58,8 +58,8 @@ LoanTrack is a production-grade three-tier financial application engineered and 
 
 ```bash
 # 1. Clone repository
-git clone https://github.com/Mohammedsulayman123/loantrack-devops-assignment.git
-cd loantrack-devops-assignment
+git clone https://github.com/Mohammedsulayman123/loantrack-aws-eks-devops.git
+cd loantrack-aws-eks-devops
 
 # 2. Setup environment variables from template
 cp .env.example .env
@@ -126,6 +126,18 @@ kubectl port-forward svc/backend-service 8000:8000 -n loantrack
 
 ---
 
+### Option C: Production-Style Cloud Deployment on AWS EKS
+
+The repository extends the local stack into a cloud-native AWS EKS deployment using Terraform, Amazon ECR, Amazon RDS PostgreSQL, AWS Secrets Manager, Application Load Balancer (ALB), CloudWatch, and GitHub Actions (OIDC):
+
+- **Infrastructure as Code:** `terraform/` (VPC, public/private subnets, IGW/NAT, EKS, ECR, private RDS PostgreSQL 16, IAM/IRSA, CloudWatch).
+- **Kubernetes EKS Overlay:** `k8s-eks/` (Kustomize overlay reusing `k8s/` base while replacing in-cluster Postgres with RDS, adding ALB `Ingress`, `ExternalSecret`, `HPA`, and DB migration `Job`).
+- **CI/CD Pipeline:** `.github/workflows/ci-cd.yml` (runs `pytest`, builds & scans images with Trivy, authenticates via GitHub OIDC, pushes to ECR, deploys to EKS, and verifies rollout status).
+
+See **[DEPLOYMENT.md](./DEPLOYMENT.md)** for full step-by-step instructions and **[COST_ESTIMATION.md](./COST_ESTIMATION.md)** before provisioning AWS resources.
+
+---
+
 ## 4. Design Decisions
 
 * **Backend Base Image Choice:** We chose `python:3.12-slim` over Alpine to leverage standard glibc wheels for C-extensions (`asyncpg`) without compilation overhead, while remaining lightweight and secure.
@@ -138,7 +150,11 @@ kubectl port-forward svc/backend-service 8000:8000 -n loantrack
 ---
 
 ## 5. Repository Documentation Index
+- **[AWS_ARCHITECTURE.md](./AWS_ARCHITECTURE.md)** — AWS EKS architecture diagram, component deep-dive, and interview preparation Q&A.
+- **[DEPLOYMENT.md](./DEPLOYMENT.md)** — Step-by-step AWS EKS provisioning, add-ons, CI/CD, and HPA scaling demo.
+- **[TROUBLESHOOTING.md](./TROUBLESHOOTING.md)** — Common AWS EKS, ALB, RDS, External Secrets, and HPA errors and fixes.
+- **[COST_ESTIMATION.md](./COST_ESTIMATION.md)** — Estimated monthly AWS costs (`dev` vs. `prod`) and safe resource teardown.
 - **[BRANCHING.md](./BRANCHING.md)** — Git branching model followed and evaluation for a 5-person daily shipping team.
-- **[EVIDENCE.md](./EVIDENCE.md)** — Live operational verification logs and terminal outputs for Parts B, C, and D.
+- **[EVIDENCE.md](./EVIDENCE.md)** — Live operational verification logs and terminal outputs.
 - **[ISSUES_FACED.md](./ISSUES_FACED.md)** — Three genuine technical post-mortems (Symptom → Diagnosis → Root cause → Fix).
 - **[AI_USAGE.md](./AI_USAGE.md)** — Full audit log of AI tooling, manual engineering adjustments, and critique.
