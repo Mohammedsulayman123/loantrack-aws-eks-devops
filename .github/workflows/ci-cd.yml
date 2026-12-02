@@ -1,0 +1,156 @@
+name: LoanTrack CI/CD (Build, Scan, Push to ECR & Deploy to EKS)
+
+on:
+  push:
+    branches: ["main"]
+    paths-ignore:
+      - "**.md"
+      - "terraform/**"
+  pull_request:
+    branches: ["main"]
+    paths-ignore:
+      - "**.md"
+      - "terraform/**"
+
+permissions:
+  id-token: write
+  contents: read
+  security-events: write
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  EKS_CLUSTER_NAME: ${{ vars.EKS_CLUSTER_NAME || 'loantrack-dev-eks' }}
+  ECR_BACKEND_REPO: ${{ vars.ECR_BACKEND_REPO || 'loantrack-dev-backend' }}
+  ECR_FRONTEND_REPO: ${{ vars.ECR_FRONTEND_REPO || 'loantrack-dev-frontend' }}
+
+jobs:
+  test:
+    name: Backend Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install test dependencies
+        run: pip install -r backend/requirements-dev.txt
+
+      - name: Run pytest
+        working-directory: backend
+        run: pytest tests/test_main.py -v
+
+  build-and-scan:
+    name: Build & Trivy Vulnerability Scan
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Backend Image (Local Scan)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          load: true
+          tags: loantrack-backend:sha-${{ github.sha }}
+
+      - name: Build Frontend Image (Local Scan)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          load: true
+          tags: loantrack-frontend:sha-${{ github.sha }}
+
+      - name: Scan Backend Image with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: loantrack-backend:sha-${{ github.sha }}
+          format: table
+          exit-code: "0"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+
+      - name: Scan Frontend Image with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: loantrack-frontend:sha-${{ github.sha }}
+          format: table
+          exit-code: "0"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+
+  deploy-eks:
+    name: Push to ECR & Deploy to EKS
+    runs-on: ubuntu-latest
+    needs: [test, build-and-scan]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set image tags
+        id: meta
+        run: |
+          SHORT_SHA=$(echo "${GITHUB_SHA}" | cut -c1-7)
+          echo "sha_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "ver_tag=v1.0.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and Push Backend Image to ECR
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          push: true
+          tags: |
+            ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_BACKEND_REPO }}:${{ steps.meta.outputs.sha_tag }}
+            ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_BACKEND_REPO }}:${{ steps.meta.outputs.ver_tag }}
+
+      - name: Build and Push Frontend Image to ECR
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          push: true
+          tags: |
+            ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_FRONTEND_REPO }}:${{ steps.meta.outputs.sha_tag }}
+            ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_FRONTEND_REPO }}:${{ steps.meta.outputs.ver_tag }}
+
+      - name: Update kubeconfig for EKS
+        run: |
+          aws eks update-kubeconfig \
+            --name "${{ env.EKS_CLUSTER_NAME }}" \
+            --region "${{ env.AWS_REGION }}"
+
+      - name: Update Kustomize Image Tags & Deploy to EKS
+        working-directory: k8s-eks
+        run: |
+          kubectl kustomize --help >/dev/null
+          sed -i "s|<AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/loantrack-dev-backend|${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_BACKEND_REPO }}|g" kustomization.yaml
+          sed -i "s|<AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/loantrack-dev-frontend|${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_FRONTEND_REPO }}|g" kustomization.yaml
+          sed -i "s|newTag: v1.0.0|newTag: ${{ steps.meta.outputs.sha_tag }}|g" kustomization.yaml
+          kubectl apply -k .
+
+      - name: Verify Kubernetes Rollout Status
+        run: |
+          kubectl rollout status deployment/backend -n loantrack --timeout=180s
+          kubectl rollout status deployment/frontend -n loantrack --timeout=180s
+          kubectl get pods,svc,ingress,hpa -n loantrack
