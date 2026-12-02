@@ -25,6 +25,7 @@ DB_PORT = int(os.getenv("DB_PORT", "5432"))
 DB_NAME = os.getenv("DB_NAME", "loantrack")
 DB_USER = os.getenv("DB_USER", "postgres")
 DB_PASSWORD = os.getenv("DB_PASSWORD", "postgres")
+DB_SSL = os.getenv("DB_SSL", "disable").lower()
 SERVER_PORT = int(os.getenv("PORT", "8000"))
 POD_NAME = os.getenv("HOSTNAME", socket.gethostname())
 
@@ -53,12 +54,14 @@ async def connect_with_retry():
     while db_pool is None:
         try:
             logger.info("Database connection attempt #%d connecting to %s:%s...", attempt, DB_HOST, DB_PORT)
+            ssl_mode = "require" if DB_SSL in ("require", "true", "1", "yes") else None
             pool = await asyncpg.create_pool(
                 host=DB_HOST,
                 port=DB_PORT,
                 user=DB_USER,
                 password=DB_PASSWORD,
                 database=DB_NAME,
+                ssl=ssl_mode,
                 min_size=2,
                 max_size=10,
                 command_timeout=10,

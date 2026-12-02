@@ -385,13 +385,15 @@
 
   <script>
     // Determine default API base URL
-    // Priority: Saved localStorage > Nginx reverse proxy /api > host:8000
+    // Priority: Saved localStorage > /api reverse proxy (ALB/Ingress) > host:8000 (local dev)
     function getInitialApiUrl() {
       const saved = localStorage.getItem('loantrack_api_url');
       if (saved) return saved;
-      // If served via Nginx with proxy setup
-      if (window.location.port === "3000" || window.location.port === "80" || window.location.port === "") {
-        // Test if /api is available, otherwise default to port 8000
+      // Behind ALB / Ingress on standard ports (80/443), route through /api
+      if (window.location.port === "80" || window.location.port === "443" || window.location.port === "") {
+        return "/api";
+      }
+      if (window.location.port === "3000") {
         return `${window.location.protocol}//${window.location.hostname}:8000`;
       }
       return "http://localhost:8000";
@@ -477,9 +479,9 @@
           return;
         }
 
-        tbody.innerHTML = data.loans.map(loan => `
+        tbody.innerHTML = data.loans.map((loan, index) => `
           <tr>
-            <td><strong>#${loan.id}</strong></td>
+            <td><strong>#${index + 1}</strong></td>
             <td>${escapeHtml(loan.borrower_name)}</td>
             <td><strong>${formatCurrency(loan.loan_amount)}</strong></td>
             <td>${escapeHtml(loan.property_city || '—')}</td>
