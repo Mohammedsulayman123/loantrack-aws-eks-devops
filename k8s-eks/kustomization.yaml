@@ -18,8 +18,8 @@ patches:
 # CI/CD updates these image references dynamically via `kustomize edit set image`
 images:
   - name: loantrack-backend
-    newName: <AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/loantrack-dev-backend
+    newName: 333308931502.dkr.ecr.ap-southeast-2.amazonaws.com/loantrack-dev-backend
     newTag: v1.0.0
   - name: loantrack-frontend
-    newName: <AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/loantrack-dev-frontend
+    newName: 333308931502.dkr.ecr.ap-southeast-2.amazonaws.com/loantrack-dev-frontend
     newTag: v1.0.0

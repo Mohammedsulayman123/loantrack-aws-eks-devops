@@ -1,160 +1,135 @@
-# LoanTrack — Three-Tier Reference Architecture & DevOps Deployment
+<div align="center">
 
-LoanTrack is a production-grade three-tier financial application engineered and packaged to demonstrate standard Site Reliability Engineering (SRE) and DevOps practices across Docker Compose and Kubernetes.
+# LoanTrack — Cloud-Native Three-Tier DevOps & AWS EKS Deployment
+
+**Production-style three-tier financial application deployed across Docker Compose, Minikube, and Amazon EKS using Terraform, Kustomize, AWS Secrets Manager, and GitHub Actions OIDC.**
+
+[![AWS EKS](https://img.shields.io/badge/AWS-EKS%201.31-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white)](./AWS_ARCHITECTURE.md)
+[![Terraform](https://img.shields.io/badge/Terraform-IaC-7B42BC?style=for-the-badge&logo=terraform&logoColor=white)](./terraform)
+[![Kubernetes](https://img.shields.io/badge/Kubernetes-Kustomize%20%2B%20HPA-326CE5?style=for-the-badge&logo=kubernetes&logoColor=white)](./k8s-eks)
+[![FastAPI](https://img.shields.io/badge/FastAPI-Python%203.12-009688?style=for-the-badge&logo=fastapi&logoColor=white)](./backend/main.py)
+[![PostgreSQL](https://img.shields.io/badge/Amazon%20RDS-PostgreSQL%2016-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](./db/migrations/001_init.sql)
+[![GitHub Actions](https://img.shields.io/badge/CI%2FCD-OIDC%20%2B%20Trivy-2088FF?style=for-the-badge&logo=githubactions&logoColor=white)](./.github/workflows/ci-cd.yml)
+
+</div>
 
 ---
 
-## 1. Tool & Runtime Versions
+## Live AWS EKS Preview
 
-| Tool | Version | Purpose |
+> Verified end-to-end on **Amazon EKS (`ap-southeast-2`)** with **Application Load Balancer**, **Amazon RDS PostgreSQL 16**, **AWS Secrets Manager**, **CloudWatch**, and **HPA (`2 -> 6` replicas under load)**. See [EVIDENCE.md](./EVIDENCE.md) for full CLI outputs and all 7 screenshots.
+
+<p align="center">
+  <img src="./docs/screenshots/01-live-loantrack-app.png" alt="Live LoanTrack Application on AWS EKS" width="85%" />
+</p>
+
+---
+
+## Architecture Overview
+
+```mermaid
+flowchart TB
+    User["User / Web Browser"] -->|HTTP/HTTPS| ALB["Application Load Balancer (Public Subnets)"]
+    ALB -->|Target-Type: IP :8080| FE["Frontend Pods (x2)<br/>Nginx 1.27.2-alpine (Non-Root)"]
+    FE -->|"/api/* -> backend:8000"| BE["Backend Pods (2..6 via HPA)<br/>FastAPI + asyncpg (Python 3.12-slim)"]
+    BE -->|"TCP 5432 (DB_SSL=require)"| RDS["Amazon RDS PostgreSQL 16<br/>(Private Subnets, Encrypted)"]
+    ESO["External Secrets Operator (IRSA)"] -->|Fetch Credentials| SM["AWS Secrets Manager"]
+    ESO -->|Sync K8s Secret| BE
+    FB["CloudWatch Agent / Fluent Bit"] -->|Ship Logs & Metrics| CW["Amazon CloudWatch + SNS Alarms"]
+    GHA["GitHub Actions (OIDC)"] -->|Test, Trivy Scan & Push| ECR["Amazon ECR"]
+    GHA -->|Deploy & Verify Rollout| FE
+    GHA -->|Deploy & Verify Rollout| BE
+```
+
+---
+
+## Tech Stack & Engineering Highlights
+
+| Layer | Technology | Key Implementation Details |
 | :--- | :--- | :--- |
-| **Docker Engine** | `28.5.2 (build ecc6942)` | Container engine & local image builds |
-| **Minikube** | `v1.38.1` | Local single-node Kubernetes cluster (docker driver) |
-| **Kubectl** | `v1.34.1 (Client) / v1.35.1 (Server)` | Kubernetes cluster control CLI |
-| **Python** | `3.12.3` | Backend microservice runtime (FastAPI / asyncpg) |
-| **Nginx** | `1.27.2-alpine` | Frontend web server runtime |
-| **PostgreSQL** | `16-alpine` | Relational database system |
+| **Frontend** | `nginx:1.27.2-alpine` | Multi-stage Dockerfile, non-root `appuser` (`10001`), port `8080`, `/healthz` + `/api/` reverse proxy |
+| **Backend** | Python `3.12-slim` + FastAPI | `asyncpg` connection pool with retry & TLS (`DB_SSL`), `/healthz` & `/readyz` probes, `pytest` suite |
+| **Database** | PostgreSQL `16` | Local: StatefulSet/Docker; AWS: Private RDS (`publicly_accessible = false`), idempotent K8s migration `Job` |
+| **Infrastructure** | Terraform (`>= 1.6`) | Modular VPC (Multi-AZ), NAT GW, EKS, ECR, RDS, IAM/IRSA, CloudWatch, S3 + DynamoDB remote state |
+| **Kubernetes** | Kustomize (`k8s/` + `k8s-eks/`) | Shared base preserving Minikube; EKS overlay adds ALB `Ingress`, `ExternalSecret`, and `HPA` (`70%` CPU) |
+| **CI/CD & Security** | GitHub Actions + Trivy | Zero static AWS keys (GitHub OIDC), container vulnerability scanning, immutable ECR tags, rollout verification |
 
 ---
 
-## 2. Architecture Diagram
-
-```
-                        ┌───────────────────────────────────────────────┐
-                        │             Client / Web Browser              │
-                        └───────────────────────┬───────────────────────┘
-                                                │
-                     HTTP (Port 3000 / NodePort 30080 / Tunnel)
-                                                ▼
-                        ┌───────────────────────────────────────────────┐
-                        │                 Frontend Tier                 │
-                        │    Nginx (Alpine) unprivileged (port 8080)    │
-                        │    Static HTML/JS calling API over HTTP       │
-                        └───────────────────────┬───────────────────────┘
-                                                │
-                           Internal HTTP (Port 8000 / ClusterIP)
-                                                ▼
-                        ┌───────────────────────────────────────────────┐
-                        │                 Backend Tier                  │
-                        │  Python 3.12-slim (FastAPI + asyncpg pool)    │
-                        │  Endpoints: /loans, /healthz, /readyz         │
-                        └───────────────────────┬───────────────────────┘
-                                                │
-                           PostgreSQL TCP (Port 5432 / ClusterIP)
-                                                ▼
-                        ┌───────────────────────────────────────────────┐
-                        │                Database Tier                  │
-                        │        PostgreSQL 16 (StatefulSet)            │
-                        │    Persistent Volume: 1Gi (standard class)    │
-                        │  Init Script: db/migrations/001_init.sql      │
-                        └───────────────────────────────────────────────┘
-```
-
----
-
-## 3. Copy-Pasteable Run Instructions
+## Quick Start
 
 ### Option A: Local Run via Docker Compose
 
 ```bash
-# 1. Clone repository
 git clone https://github.com/Mohammedsulayman123/loantrack-aws-eks-devops.git
 cd loantrack-aws-eks-devops
 
-# 2. Setup environment variables from template
 cp .env.example .env
-
-# 3. Start entire 3-tier stack in detached mode
 docker compose up -d
-
-# 4. Open in browser
-# Frontend: http://localhost:3000
-# Backend API: http://localhost:8000/loans
-# Health check: http://localhost:8000/healthz
-
-# 5. Teardown
-docker compose down
 ```
+
+- **Frontend:** `http://localhost:3000`
+- **Backend API:** `http://localhost:8000/loans`
+- **Teardown:** `docker compose down`
 
 ---
 
 ### Option B: Local Run via Kubernetes (Minikube)
 
-#### Fast Path (One-Command Deploy):
 ```bash
-# Automated build, apply, and rollout wait
+# One-command automated build, image load, apply, and rollout wait
 bash scripts/deploy.sh
-# or using make
+# or
 make deploy
 ```
 
-#### Manual Step-by-Step Path:
+<details>
+<summary>Manual Minikube step-by-step commands</summary>
+
 ```bash
-# 1. Start Minikube cluster
 minikube start --driver=docker
 
-# 2. Build and load container images into Minikube
 docker build -t loantrack-backend:v1.0.0 ./backend
 minikube image load loantrack-backend:v1.0.0
 
 docker build -t loantrack-frontend:v1.0.0 ./frontend
 minikube image load loantrack-frontend:v1.0.0
 
-# 3. Prepare secret from template
 cp k8s/secret.example.yaml k8s/secret.yaml
+kubectl apply -f k8s/00-namespace.yaml -f k8s/01-configmap.yaml -f k8s/secret.yaml \
+  -f k8s/03-postgres-init-configmap.yaml -f k8s/04-postgres.yaml \
+  -f k8s/05-backend.yaml -f k8s/06-frontend.yaml
 
-# 4. Apply manifests in sequence
-kubectl apply -f k8s/00-namespace.yaml
-kubectl apply -f k8s/01-configmap.yaml
-kubectl apply -f k8s/secret.yaml
-kubectl apply -f k8s/03-postgres-init-configmap.yaml
-kubectl apply -f k8s/04-postgres.yaml
-kubectl apply -f k8s/05-backend.yaml
-kubectl apply -f k8s/06-frontend.yaml
-
-# 5. Wait for all rollouts to complete
 kubectl rollout status statefulset/postgres -n loantrack
 kubectl rollout status deployment/backend -n loantrack
 kubectl rollout status deployment/frontend -n loantrack
 
-# 6. Open application in browser
 minikube service frontend-service -n loantrack
-# Or via port-forwarding:
-kubectl port-forward svc/frontend-service 3000:8080 -n loantrack
-kubectl port-forward svc/backend-service 8000:8000 -n loantrack
 ```
+
+</details>
 
 ---
 
 ### Option C: Production-Style Cloud Deployment on AWS EKS
 
-The repository extends the local stack into a cloud-native AWS EKS deployment using Terraform, Amazon ECR, Amazon RDS PostgreSQL, AWS Secrets Manager, Application Load Balancer (ALB), CloudWatch, and GitHub Actions (OIDC):
+The AWS EKS architecture is provisioned with Terraform (`terraform/`), deployed via Kustomize (`k8s-eks/`), and automated with GitHub Actions OIDC (`.github/workflows/ci-cd.yml`).
 
-- **Infrastructure as Code:** `terraform/` (VPC, public/private subnets, IGW/NAT, EKS, ECR, private RDS PostgreSQL 16, IAM/IRSA, CloudWatch).
-- **Kubernetes EKS Overlay:** `k8s-eks/` (Kustomize overlay reusing `k8s/` base while replacing in-cluster Postgres with RDS, adding ALB `Ingress`, `ExternalSecret`, `HPA`, and DB migration `Job`).
-- **CI/CD Pipeline:** `.github/workflows/ci-cd.yml` (runs `pytest`, builds & scans images with Trivy, authenticates via GitHub OIDC, pushes to ECR, deploys to EKS, and verifies rollout status).
-
-See **[DEPLOYMENT.md](./DEPLOYMENT.md)** for full step-by-step instructions and **[COST_ESTIMATION.md](./COST_ESTIMATION.md)** before provisioning AWS resources.
+- **Full Deployment Walkthrough:** [DEPLOYMENT.md](./DEPLOYMENT.md)
+- **Cost Breakdown & Safe Cleanup:** [COST_ESTIMATION.md](./COST_ESTIMATION.md)
+- **Live Evidence & HPA Scaling Proof:** [EVIDENCE.md](./EVIDENCE.md)
 
 ---
 
-## 4. Design Decisions
+## Documentation Index
 
-* **Backend Base Image Choice:** We chose `python:3.12-slim` over Alpine to leverage standard glibc wheels for C-extensions (`asyncpg`) without compilation overhead, while remaining lightweight and secure.
-* **Layer-Cache Boundary:** `COPY requirements.txt` and package installation precede copying application source code (`main.py`), ensuring code edits do not trigger unnecessary dependency rebuilds.
-* **StatefulSet vs Deployment for Postgres:** We chose `StatefulSet` with `volumeClaimTemplates` because relational databases require stable network identity, ordered lifecycle management, and dedicated volume bindings per pod ordinal to prevent data corruption.
-* **Liveness vs Readiness Probes:** Liveness (`/healthz`) verifies the process is alive without touching external services to prevent cascading restart loops, whereas Readiness (`/readyz`) pings the database connection pool to hold ingress traffic until dependencies are operational.
-* **Memory Limit vs CPU Limit Breach:** When a container exceeds its memory limit, the Linux kernel terminates it immediately via Out-Of-Memory killer (`OOMKilled`), whereas exceeding a CPU limit results only in CPU throttling (CFS quota) without killing the container.
-* **Base64 in Secrets vs Production Best Practices:** Base64 encoding in Kubernetes Secrets is simple obfuscation readable by anyone with cluster access; in production, secrets should be stored in an external secrets manager (such as HashiCorp Vault, AWS Secrets Manager, or GCP Secret Manager) and synced via the External Secrets Operator (ESO) with encryption at rest enabled in etcd.
-
----
-
-## 5. Repository Documentation Index
-- **[AWS_ARCHITECTURE.md](./AWS_ARCHITECTURE.md)** — AWS EKS architecture diagram, component deep-dive, and interview preparation Q&A.
-- **[DEPLOYMENT.md](./DEPLOYMENT.md)** — Step-by-step AWS EKS provisioning, add-ons, CI/CD, and HPA scaling demo.
-- **[TROUBLESHOOTING.md](./TROUBLESHOOTING.md)** — Common AWS EKS, ALB, RDS, External Secrets, and HPA errors and fixes.
-- **[COST_ESTIMATION.md](./COST_ESTIMATION.md)** — Estimated monthly AWS costs (`dev` vs. `prod`) and safe resource teardown.
-- **[BRANCHING.md](./BRANCHING.md)** — Git branching model followed and evaluation for a 5-person daily shipping team.
-- **[EVIDENCE.md](./EVIDENCE.md)** — Live operational verification logs and terminal outputs.
-- **[ISSUES_FACED.md](./ISSUES_FACED.md)** — Three genuine technical post-mortems (Symptom → Diagnosis → Root cause → Fix).
-- **[AI_USAGE.md](./AI_USAGE.md)** — Full audit log of AI tooling, manual engineering adjustments, and critique.
+| Document | Description |
+| :--- | :--- |
+| **[AWS_ARCHITECTURE.md](./AWS_ARCHITECTURE.md)** | Full AWS request-flow diagram, component deep-dive, troubleshooting & interview Q&A |
+| **[DEPLOYMENT.md](./DEPLOYMENT.md)** | Step-by-step AWS provisioning, EKS add-ons, CI/CD setup, and HPA load test guide |
+| **[EVIDENCE.md](./EVIDENCE.md)** | Live verification logs, HPA `2 -> 6` scaling output, and AWS Console screenshots |
+| **[TROUBLESHOOTING.md](./TROUBLESHOOTING.md)** | Common AWS EKS, ALB, RDS, External Secrets, and HPA errors and fixes |
+| **[COST_ESTIMATION.md](./COST_ESTIMATION.md)** | Monthly AWS cost estimates (`dev` vs. `prod`) and safe `terraform destroy` order |
+| **[BRANCHING.md](./BRANCHING.md)** | Git branching strategy and team workflow evaluation |
+| **[ISSUES_FACED.md](./ISSUES_FACED.md)** | Technical post-mortems (`Symptom -> Diagnosis -> Root Cause -> Fix`) |
+| **[AI_USAGE.md](./AI_USAGE.md)** | Audit log of AI tooling and engineering adjustments |
